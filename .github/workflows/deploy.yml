@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+
   workflow_dispatch:
 
 permissions:
@@ -17,47 +18,153 @@ concurrency:
 
 jobs:
   build:
+    name: Validate and Build Archive
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Validate chapter content (Testing 1-100)
+      - name: Validate all chapter content
         run: |
-          test -f content/chapters.json
-          test -d content/chapters
-
-          echo "Checking chapters 1-100..."
-
           python3 - <<'PY'
           import json
+          import sys
           from pathlib import Path
 
-          data = json.loads(
-              Path("content/chapters.json").read_text(encoding="utf-8-sig")
-          )
+          catalogue_path = Path("content/chapters.json")
+          normal_folder = Path("content/chapters")
+          extended_folder = Path("content/chapters_extended")
 
-          chapters = [
-              chapter for chapter in data
-              if 1 <= int(chapter["number"]) <= 100
-          ]
+          errors = []
 
-          missing = [
-              chapter["file"]
-              for chapter in chapters
-              if not (Path("content/chapters") / chapter["file"]).is_file()
-          ]
+          # Check required files and folders
+          for path in (catalogue_path, normal_folder, extended_folder):
+              if not path.exists():
+                  errors.append(f"Missing required path: {path}")
 
-          if missing:
-              print("Missing chapter files:")
-              print("\n".join(missing[:30]))
-              raise SystemExit(1)
+          if errors:
+              print("\n".join(errors))
+              sys.exit(1)
 
-          print(f"Successfully validated {len(chapters)} chapters.")
+          # Load chapter catalogue
+          try:
+              catalogue = json.loads(
+                  catalogue_path.read_text(encoding="utf-8-sig")
+              )
+          except Exception as error:
+              print(f"Catalogue loading failed: {error}")
+              sys.exit(1)
+
+          if not isinstance(catalogue, list):
+              print("ERROR: chapters.json must contain a JSON array.")
+              sys.exit(1)
+
+          print(f"Catalogue entries: {len(catalogue)}")
+
+          if len(catalogue) != 1277:
+              errors.append(
+                  f"Expected 1277 chapters, found {len(catalogue)}"
+              )
+
+          seen_numbers = set()
+          expected_normal = set()
+          expected_extended = set()
+
+          # Validate every chapter
+          for chapter in catalogue:
+              try:
+                  number = int(chapter["number"])
+                  filename = chapter["file"]
+              except (KeyError, TypeError, ValueError):
+                  errors.append(f"Invalid catalogue entry: {chapter}")
+                  continue
+
+              if number < 1 or number > 1277:
+                  errors.append(f"Invalid chapter number: {number}")
+                  continue
+
+              if number in seen_numbers:
+                  errors.append(f"Duplicate chapter number: {number}")
+
+              seen_numbers.add(number)
+
+              if not isinstance(filename, str) or not filename:
+                  errors.append(f"Invalid filename for chapter {number}")
+                  continue
+
+              if Path(filename).name != filename:
+                  errors.append(
+                      f"Invalid filename for chapter {number}: {filename}"
+                  )
+                  continue
+
+              if number <= 1000:
+                  folder = normal_folder
+                  expected_normal.add(filename)
+              else:
+                  folder = extended_folder
+                  expected_extended.add(filename)
+
+              file_path = folder / filename
+
+              if not file_path.is_file():
+                  errors.append(
+                      f"Missing chapter {number}: {file_path}"
+                  )
+
+          # Check chapter numbering continuity
+          expected_numbers = set(range(1, 1278))
+          missing_numbers = sorted(expected_numbers - seen_numbers)
+
+          if missing_numbers:
+              errors.append(
+                  f"Missing chapter numbers: {missing_numbers[:50]}"
+              )
+
+          # Check unexpected TXT files
+          actual_normal = {
+              p.name for p in normal_folder.glob("*.txt")
+          }
+
+          actual_extended = {
+              p.name for p in extended_folder.glob("*.txt")
+          }
+
+          extra_normal = actual_normal - expected_normal
+          extra_extended = actual_extended - expected_extended
+
+          if extra_normal:
+              errors.append(
+                  f"Unexpected files in chapters/: {sorted(extra_normal)[:20]}"
+              )
+
+          if extra_extended:
+              errors.append(
+                  f"Unexpected files in chapters_extended/: {sorted(extra_extended)[:20]}"
+              )
+
+          # Print results
+          if errors:
+              print("\nVALIDATION FAILED")
+              print("=================")
+
+              for error in errors[:100]:
+                  print(f"- {error}")
+
+              if len(errors) > 100:
+                  print(f"... and {len(errors) - 100} more errors.")
+
+              sys.exit(1)
+
+          print("\nVALIDATION SUCCESSFUL")
+          print("=====================")
+          print("Chapters 1-1000: content/chapters/")
+          print("Chapters 1001-1277: content/chapters_extended/")
+          print(f"Total chapters validated: {len(catalogue)}")
           PY
 
-      - name: Prepare Pages
+      - name: Prepare GitHub Pages
         uses: actions/configure-pages@v5
 
       - name: Upload website
@@ -66,6 +173,8 @@ jobs:
           path: .
 
   deploy:
+    name: Deploy to GitHub Pages
+
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
