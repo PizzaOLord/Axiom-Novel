@@ -1,0 +1,75 @@
+
+name: Build and Deploy Axiom Archive
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate chapter content
+        run: |
+          test -f content/chapters.json
+          test -d content/chapters
+
+          echo "Checking chapter files..."
+
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          data = json.loads(
+              Path("content/chapters.json").read_text(encoding="utf-8-sig")
+          )
+
+          missing = [
+              chapter["file"]
+              for chapter in data
+              if not (Path("content/chapters") / chapter["file"]).is_file()
+          ]
+
+          if missing:
+              print("Missing chapter files:")
+              print("\n".join(missing[:30]))
+              raise SystemExit(1)
+
+          print(f"Validated {len(data)} chapters successfully.")
+          PY
+
+      - name: Prepare Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload website
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    runs-on: ubuntu-latest
+    needs: build
+
+    steps:
+      - name: Deploy website
+        id: deployment
+        uses: actions/deploy-pages@v4
